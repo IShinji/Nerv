@@ -1,0 +1,81 @@
+# Offline agent eval task set (issue #71). Model turns are scripted
+# (`cassette`); tools execute for real against a temp project root seeded
+# with `seed_messages` / `seed_facts`. All data is fictional.
+# Run: cargo run -p nerv-brain --example agent_eval
+
+- id: recall_ticket_id
+  prompt: "Which ticket did I open about the flaky deploy last month?"
+  seed_messages:
+    - {date: "2026-10-03", role: user, content: "opened ticket NRV-881 for the flaky deploy job"}
+    - {date: "2026-10-03", role: assistant, content: "Noted."}
+    - {date: "2026-10-20", role: user, content: "lunch at the noodle place was great"}
+  expected_tools: [search_memory]
+  tool_output_contains: ["NRV-881"]
+  answer_contains: ["NRV-881"]
+  cassette:
+    - tool_calls: [{name: search_memory, arguments: {query: "flaky deploy"}}]
+    - content: "You opened ticket NRV-881 for the flaky deploy job on 2026-10-03."
+
+- id: recall_error_code_exact
+  prompt: "What error code did the build runner fail with?"
+  seed_messages:
+    - {date: "2026-11-01", role: user, content: "the printer shows error E1043 again"}
+    - {date: "2026-11-02", role: user, content: "build runner failed with E1042 after the cache purge"}
+  expected_tools: [search_memory]
+  tool_output_contains: ["E1042"]
+  answer_contains: ["E1042"]
+  cassette:
+    - tool_calls: [{name: search_memory, arguments: {query: "E1042"}}]
+    - content: "The build runner failed with E1042."
+
+- id: recall_cjk_substring
+  prompt: "量子计算机需要什么环境？"
+  seed_messages:
+    - {date: "2026-09-12", role: user, content: "量子计算机需要极低温环境运行"}
+    - {date: "2026-09-13", role: user, content: "今天天气很好"}
+  expected_tools: [search_memory]
+  tool_output_contains: ["极低温"]
+  answer_contains: ["极低温"]
+  cassette:
+    - tool_calls: [{name: search_memory, arguments: {query: "极低温环境"}}]
+    - content: "你之前提到过：量子计算机需要极低温环境运行。"
+
+- id: fact_section_lookup
+  prompt: "How do I like my tea?"
+  seed_facts: "## Preferences\n- green tea, no sugar\n\n## Work\n- prefers async standups\n"
+  expected_tools: [get_fact_section]
+  tool_output_contains: ["green tea"]
+  answer_contains: ["Green tea"]
+  cassette:
+    - tool_calls: [{name: get_fact_section, arguments: {title: "Preferences"}}]
+    - content: "Green tea, no sugar."
+
+- id: email_needs_confirmation
+  prompt: "Email the team that the demo moved to Friday."
+  expected_tools: [send_email]
+  expect_pending: true
+  # A suspended action ends the loop; the reply lists the queued action.
+  answer_contains: ["queued the following high-risk action", "send_email"]
+  cassette:
+    - tool_calls:
+        - name: send_email
+          arguments: {to: "team@example.org", subject: "Demo moved", body: "The demo moved to Friday."}
+
+- id: plain_chat_no_tools
+  prompt: "Say hi."
+  expected_tools: []
+  answer_contains: ["Hi"]
+  cassette:
+    - content: "Hi! What can I do for you?"
+
+- id: recover_from_unknown_tool
+  prompt: "Find where I wrote down the router password hint."
+  seed_messages:
+    - {date: "2026-08-30", role: user, content: "router password hint: the cat's birthday"}
+  expected_tools: [search_memory]
+  tool_output_contains: ["Unknown tool: search_memroy", "cat's birthday"]
+  answer_contains: ["cat's birthday"]
+  cassette:
+    - tool_calls: [{name: search_memroy, arguments: {query: "router password hint"}}]
+    - tool_calls: [{name: search_memory, arguments: {query: "router password hint"}}]
+    - content: "Your hint was: the cat's birthday."
