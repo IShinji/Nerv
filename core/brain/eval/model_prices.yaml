@@ -1,0 +1,14 @@
+# Price table for the routing stats (issue #71). USD per million tokens.
+# Keys: an exact model string or a `prefix*` pattern (longest prefix wins).
+# Only prices that already exist in the code are listed; anything else is
+# reported as unpriced rather than guessed.
+"claude-cli:*":
+  note: "Claude Code subscription CLI: no per-token billing; the CLI may report cost_usd itself"
+"local:*":
+  input_per_mtok: 0.0
+  output_per_mtok: 0.0
+  note: "local Ollama: no API cost (electricity not counted)"
+"litellm:claude*":
+  input_per_mtok: 3.0
+  output_per_mtok: 15.0
+  note: "same constants litellm.rs uses for cost_usd on the anthropic path"
