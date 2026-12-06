@@ -67,6 +67,10 @@ brain:
   # history. Off by default — enabling it downloads the local embedding
   # model (~470MB, multilingual-e5-small, CPU) on first use.
   vector_retrieval: false
+  # Memory search ranking: hybrid (default, substring scan + vectors when
+  # vector_retrieval is on) | hybrid_fts (FTS5 trigram phrase + vectors) |
+  # keyword | vector
+  retrieval_mode: "hybrid"
 
   # Email channel: IMAP polling + SMTP replies. Fails closed on
   # allowed_senders — an empty list authorizes nobody.

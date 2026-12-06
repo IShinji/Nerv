@@ -820,3 +820,158 @@ fn keyword_only_manager_has_no_vector_side_effects() {
     // No vector store was ever created for a manager without an embedder.
     assert!(!tmp.path().join("personal/memory/vectors").exists());
 }
+
+// --- configurable retrieval modes (issue #71) ---
+
+#[test]
+fn retrieval_mode_parses_config_strings_and_defaults_to_hybrid() {
+    assert_eq!(
+        RetrievalMode::parse("keyword"),
+        Some(RetrievalMode::Keyword)
+    );
+    assert_eq!(RetrievalMode::parse("hybrid"), Some(RetrievalMode::Hybrid));
+    assert_eq!(
+        RetrievalMode::parse("hybrid_fts"),
+        Some(RetrievalMode::HybridFts)
+    );
+    assert_eq!(
+        RetrievalMode::parse(" Vector "),
+        Some(RetrievalMode::Vector)
+    );
+    assert_eq!(RetrievalMode::parse("nonsense"), None);
+    assert_eq!(RetrievalMode::default(), RetrievalMode::Hybrid);
+}
+
+#[test]
+fn fts_mode_matches_exact_codes_not_near_misses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = manager(tmp.path());
+    manager.append_message("user", "the printer shows error E1043 again");
+    manager.append_message("user", "build failed with E1042 on the runner");
+    let hits = manager.search_with_mode(RetrievalMode::HybridFts, "E1042", 5, "", "", "");
+    assert_eq!(hits.len(), 1, "only the exact code may match");
+    assert!(hits[0].message.content.contains("E1042"));
+}
+
+#[test]
+fn fts_mode_handles_cjk_substrings_and_two_char_queries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = manager(tmp.path());
+    manager.append_message("user", "量子计算机需要极低温环境运行");
+    manager.append_message("user", "今天天气很好");
+    // Whitespace-free CJK: the scan path splits on \W and needs the whole
+    // sentence; the trigram index matches any 3+ char substring.
+    let hits = manager.search_with_mode(RetrievalMode::HybridFts, "极低温环境", 5, "", "", "");
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].message.content.contains("量子"));
+    // 1-2 char queries fall back to LIKE.
+    let hits = manager.search_with_mode(RetrievalMode::HybridFts, "天气", 5, "", "", "");
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].message.content.contains("天气"));
+}
+
+#[test]
+fn fts_mode_respects_role_and_date_filters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = manager(tmp.path());
+    day(
+        &manager,
+        "2026-01-01",
+        &[
+            ("user", "ticket NRV-881 opened"),
+            ("assistant", "NRV-881 noted"),
+        ],
+    );
+    day(&manager, "2026-02-01", &[("user", "NRV-881 closed")]);
+    let hits = manager.search_with_mode(
+        RetrievalMode::HybridFts,
+        "NRV-881",
+        10,
+        "2026-01-01",
+        "2026-01-31",
+        "user",
+    );
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].message.content, "ticket NRV-881 opened");
+}
+
+#[test]
+fn vector_mode_uses_only_the_vector_ranking() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager =
+        MemoryManager::new(tmp.path(), DEFAULT_SCOPE).with_embedder(Arc::new(TopicEmbedder));
+    manager.append_message("user", "I love eating apples every day");
+    manager.append_message("user", "the weather is nice");
+    // "apple pie" never appears literally, but TopicEmbedder maps it to the
+    // apple vector, so the vector path still finds it.
+    let hits = manager.search_with_mode(RetrievalMode::Vector, "apple pie", 1, "", "", "");
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].message.content.contains("apples"));
+}
+
+#[test]
+fn vector_mode_without_embedder_falls_back_to_keyword() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = manager(tmp.path());
+    manager.append_message("user", "apples again");
+    let hits = manager.search_with_mode(RetrievalMode::Vector, "apple", 5, "", "", "");
+    assert_eq!(hits.len(), 1);
+}
+
+#[test]
+fn hybrid_and_keyword_modes_keep_existing_behaviour() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = manager(tmp.path());
+    manager.append_message("user", "apples and pears");
+    manager.append_message("user", "only pears");
+    let a: Vec<String> = manager
+        .search_with_mode(RetrievalMode::Keyword, "apples pears", 5, "", "", "")
+        .into_iter()
+        .map(|h| h.message.content)
+        .collect();
+    let b: Vec<String> = manager
+        .search_messages("apples pears", 5, "", "", "")
+        .into_iter()
+        .map(|h| h.message.content)
+        .collect();
+    assert_eq!(a, b);
+    let c: Vec<String> = manager
+        .search_with_mode(RetrievalMode::Hybrid, "apples pears", 5, "", "", "")
+        .into_iter()
+        .map(|h| h.message.content)
+        .collect();
+    assert_eq!(a, c, "hybrid without an embedder is the keyword path");
+}
+
+#[test]
+fn hybrid_search_fuses_chunk_ids_back_to_one_message() {
+    // Vector hits carry a `#chunk` suffix; the keyword ranking does not.
+    // Without normalizing the ids, RRF would list the same message twice.
+    let tmp = tempfile::tempdir().unwrap();
+    let manager =
+        MemoryManager::new(tmp.path(), DEFAULT_SCOPE).with_embedder(Arc::new(TopicEmbedder));
+    manager.append_message("user", "I love eating apples every day");
+    manager.append_message("user", "the weather is nice");
+    let hits = manager.search_messages_hybrid("apples", 5, "", "", "");
+    let apple_count = hits
+        .iter()
+        .filter(|h| h.message.content.contains("apples"))
+        .count();
+    assert_eq!(apple_count, 1, "one message, one hit");
+}
+
+#[test]
+fn vector_hits_obey_role_and_date_filters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager =
+        MemoryManager::new(tmp.path(), DEFAULT_SCOPE).with_embedder(Arc::new(TopicEmbedder));
+    day(
+        &manager,
+        "2026-01-01",
+        &[("assistant", "apples are red"), ("user", "the sky is blue")],
+    );
+    let hits = manager.search_with_mode(RetrievalMode::Vector, "apple", 5, "", "", "user");
+    assert!(hits.iter().all(|h| h.message.role == "user"));
+    let hits = manager.search_with_mode(RetrievalMode::Vector, "apple", 5, "2026-02-01", "", "");
+    assert!(hits.is_empty());
+}
