@@ -23,7 +23,7 @@ mod tests;
 
 pub use model_loop::{ModelCaller, ProviderCaller};
 pub use pending::{format_pending_action, PendingRecord};
-pub use trace::TraceRecord;
+pub use trace::{estimate_tokens, TraceRecord};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

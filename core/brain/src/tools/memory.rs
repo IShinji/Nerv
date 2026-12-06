@@ -10,16 +10,31 @@ use serde_json::{json, Value};
 use super::helpers::truncate;
 use super::helpers::MAX_TOOL_OUTPUT_CHARS;
 use super::registry::{ToolContext, ToolDefinition, ToolResult};
-use crate::memory::MemoryManager;
+use crate::memory::{MemoryManager, RetrievalMode};
 
 /// Enough of a message to judge relevance without flooding the context window.
 const SNIPPET_CHARS: usize = 400;
 
 fn memory(ctx: &ToolContext, scope: &str) -> MemoryManager {
-    let vector = nerv_shared::config::NervConfig::load(&ctx.project_root)
+    memory_and_mode(ctx, scope).0
+}
+
+/// The scope's manager plus the configured ranking (`brain.retrieval_mode`;
+/// an unknown value falls back to the default `hybrid`).
+fn memory_and_mode(ctx: &ToolContext, scope: &str) -> (MemoryManager, RetrievalMode) {
+    let config = nerv_shared::config::NervConfig::load(&ctx.project_root).ok();
+    let vector = config
+        .as_ref()
         .map(|c| c.brain.vector_retrieval)
         .unwrap_or(false);
-    MemoryManager::manager_for(&ctx.project_root, scope, vector)
+    let mode = config
+        .as_ref()
+        .and_then(|c| RetrievalMode::parse(&c.brain.retrieval_mode))
+        .unwrap_or_default();
+    (
+        MemoryManager::manager_for(&ctx.project_root, scope, vector),
+        mode,
+    )
 }
 
 pub fn search_memory() -> ToolDefinition {
@@ -62,8 +77,8 @@ fn search_memory_impl(ctx: &ToolContext, args: &Value) -> ToolResult {
     let until = args.get("until").and_then(|v| v.as_str()).unwrap_or("");
     let role = args.get("role").and_then(|v| v.as_str()).unwrap_or("");
 
-    let manager = memory(ctx, &ctx.scope);
-    let hits = manager.search_messages_hybrid(query, limit, since, until, role);
+    let (manager, mode) = memory_and_mode(ctx, &ctx.scope);
+    let hits = manager.search_with_mode(mode, query, limit, since, until, role);
 
     if hits.is_empty() {
         return ToolResult::ok(format!("No past messages match {query:?}."));

@@ -31,8 +31,9 @@ use regex::Regex;
 use tracing::{error, info};
 
 use super::embeddings::Embedder;
+use super::keyword_index::TrigramIndex;
 use super::models::{DailyConversation, StoredChatMessage};
-use super::retrieval::{parse_doc_id, rrf_fuse, HybridRetriever};
+use super::retrieval::{parse_doc_id, rrf_fuse, HybridRetriever, RetrievalMode};
 
 pub const DEFAULT_SCOPE: &str = "default";
 
@@ -355,8 +356,35 @@ impl MemoryManager {
         until: &str,
         role: &str,
     ) -> Vec<SearchHit> {
-        let keyword = self.search_messages(query, limit * 2, since, until, role);
+        self.search_with_mode(RetrievalMode::Hybrid, query, limit, since, until, role)
+    }
+
+    /// Search with an explicit [`RetrievalMode`] (issue #71). Every mode
+    /// honours `since`/`until`/`role`; modes that need vectors fall back to
+    /// their keyword path when the scope has no embedder.
+    pub fn search_with_mode(
+        &self,
+        mode: RetrievalMode,
+        query: &str,
+        limit: usize,
+        since: &str,
+        until: &str,
+        role: &str,
+    ) -> Vec<SearchHit> {
+        let keyword = match mode {
+            RetrievalMode::Keyword => {
+                return self.search_messages(query, limit, since, until, role)
+            }
+            RetrievalMode::Hybrid | RetrievalMode::Vector => {
+                self.search_messages(query, limit * 2, since, until, role)
+            }
+            RetrievalMode::HybridFts => {
+                self.search_messages_fts(query, limit * 2, since, until, role)
+            }
+        };
         let Some(retriever) = self.retriever() else {
+            let mut keyword = keyword;
+            keyword.truncate(limit);
             return keyword;
         };
 
@@ -366,39 +394,86 @@ impl MemoryManager {
             self.backfill_index(retriever);
         }
 
-        let vector = retriever.search(query, limit * 2);
-        // A hit's identity key must match the indexed doc id (date#timestamp).
+        // Over-fetch: chunks of one message collapse, and filters drop hits.
+        let vector_ids = message_ids_from_chunks(retriever.search(query, limit * 4));
+        let keyword_ids: Vec<String> = keyword.iter().map(hit_id).collect();
         let mut keyword_map: std::collections::HashMap<String, SearchHit> =
-            std::collections::HashMap::new();
-        let keyword_ids: Vec<String> = keyword
-            .iter()
-            .map(|h| {
-                let id = format!("{}#{}", h.date, h.message.timestamp);
-                keyword_map.insert(id.clone(), h.clone());
-                id
-            })
-            .collect();
-        let vector_ids: Vec<String> = vector.iter().map(|(id, _)| id.clone()).collect();
-        let fused = rrf_fuse(&keyword_ids, &vector_ids, 60.0);
+            keyword.into_iter().map(|h| (hit_id(&h), h)).collect();
+        let fused = match mode {
+            RetrievalMode::Vector => vector_ids
+                .iter()
+                .enumerate()
+                .map(|(rank, id)| (id.clone(), 1.0 / (rank as f64 + 1.0)))
+                .collect(),
+            _ => rrf_fuse(&keyword_ids, &vector_ids, 60.0),
+        };
 
         let mut out: Vec<SearchHit> = Vec::new();
-        for (id, score) in fused.into_iter().take(limit) {
-            let hit = match keyword_map.remove(&id) {
-                Some(mut hit) => {
-                    hit.score = score;
-                    hit
-                }
-                None => match self.message_by_doc_id(&id) {
-                    Some(mut hit) => {
-                        hit.score = score;
-                        hit
-                    }
-                    None => continue,
-                },
+        for (id, score) in fused {
+            if out.len() >= limit {
+                break;
+            }
+            let Some(mut hit) = keyword_map
+                .remove(&id)
+                .or_else(|| self.message_by_doc_id(&format!("{id}#0")))
+            else {
+                continue;
             };
+            if !passes_filters(&hit, since, until, role) {
+                continue;
+            }
+            hit.score = score;
             out.push(hit);
         }
         out
+    }
+
+    /// Keyword ranking through the FTS5 trigram index (issue #71): built in
+    /// memory from the filtered messages, ranked by bm25; a strict phrase
+    /// match. An index failure falls back to the substring scan.
+    pub fn search_messages_fts(
+        &self,
+        query: &str,
+        limit: usize,
+        since: &str,
+        until: &str,
+        role: &str,
+    ) -> Vec<SearchHit> {
+        let mut by_id: std::collections::HashMap<String, SearchHit> =
+            std::collections::HashMap::new();
+        for (date_str, path) in self.dated_files() {
+            for message in self.read_messages(&path) {
+                let hit = SearchHit {
+                    date: date_str.clone(),
+                    message,
+                    score: 0.0,
+                };
+                if passes_filters(&hit, since, until, role) {
+                    by_id.insert(hit_id(&hit), hit);
+                }
+            }
+        }
+        let index = TrigramIndex::from_docs(
+            by_id
+                .iter()
+                .map(|(id, h)| (id.as_str(), h.message.content.as_str())),
+        );
+        let ids = match index.and_then(|idx| idx.search(query, limit)) {
+            Ok(ids) => ids,
+            Err(e) => {
+                error!("FTS5 trigram search failed, using the scan: {e}");
+                return self.search_messages(query, limit, since, until, role);
+            }
+        };
+        ids.into_iter()
+            .enumerate()
+            .filter_map(|(rank, id)| {
+                by_id.remove(&id).map(|mut h| {
+                    h.score = 1.0 / (rank as f64 + 1.0);
+                    h
+                })
+            })
+            .collect()
     }
 
     /// Look a doc id up in its day file: `(date, timestamp)` identifies the
@@ -710,4 +785,25 @@ impl MemoryManager {
         }
         result
     }
+}
+
+/// The message identity used by the fusion step: `date#timestamp`.
+fn hit_id(hit: &SearchHit) -> String {
+    format!("{}#{}", hit.date, hit.message.timestamp)
+}
+
+/// Collapse chunk doc ids (`date#ts#chunk`) to message ids, keeping the
+/// first (best) rank of each message.
+fn message_ids_from_chunks(hits: Vec<(String, f32)>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    hits.into_iter()
+        .filter_map(|(id, _)| parse_doc_id(&id).map(|(d, ts, _)| format!("{d}#{ts}")))
+        .filter(|id| seen.insert(id.clone()))
+        .collect()
+}
+
+fn passes_filters(hit: &SearchHit, since: &str, until: &str, role: &str) -> bool {
+    (since.is_empty() || hit.date.as_str() >= since)
+        && (until.is_empty() || hit.date.as_str() <= until)
+        && (role.is_empty() || hit.message.role == role)
 }

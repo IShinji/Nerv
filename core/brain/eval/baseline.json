@@ -1,0 +1,4 @@
+{
+  "hybrid": {"success_rate": 1.0, "tool_call_accuracy": 0.857},
+  "hybrid_fts": {"success_rate": 1.0, "tool_call_accuracy": 0.857}
+}

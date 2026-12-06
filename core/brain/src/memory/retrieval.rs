@@ -97,6 +97,38 @@ impl HybridRetriever {
     }
 }
 
+/// Which ranking `MemoryManager::search_with_mode` uses (issue #71).
+///
+/// Config key `brain.retrieval_mode`. The default, `Hybrid`, is the
+/// behaviour that shipped before the option existed: substring scan, fused
+/// with vectors when `brain.vector_retrieval` is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RetrievalMode {
+    /// Substring scan only.
+    Keyword,
+    /// Substring scan + vectors through RRF.
+    #[default]
+    Hybrid,
+    /// FTS5 trigram phrase match + vectors through RRF (the prototype's
+    /// `hyb_strict`).
+    HybridFts,
+    /// Vectors only (keyword scan when there is no embedder).
+    Vector,
+}
+
+impl RetrievalMode {
+    /// Parse a config value; `None` for unknown strings.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "keyword" => Some(Self::Keyword),
+            "hybrid" => Some(Self::Hybrid),
+            "hybrid_fts" => Some(Self::HybridFts),
+            "vector" => Some(Self::Vector),
+            _ => None,
+        }
+    }
+}
+
 /// Reciprocal Rank Fusion over the keyword and vector rankings. Each hit's
 /// fused score is `Σ 1/(k + rank)` across the lists it appears in; `k = 60`
 /// is the standard constant from the RRF paper.

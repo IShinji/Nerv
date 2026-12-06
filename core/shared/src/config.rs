@@ -433,6 +433,15 @@ pub struct BrainConfig {
     /// Vector retrieval (PRD v2 E10) — opt-in until daily use starts.
     #[serde(default)]
     pub vector_retrieval: bool,
+    /// Memory search ranking (issue #71): `hybrid` (substring scan, fused
+    /// with vectors when `vector_retrieval` is on — the original behaviour),
+    /// `hybrid_fts` (FTS5 trigram phrase + vectors), `keyword` or `vector`.
+    #[serde(default = "default_retrieval_mode")]
+    pub retrieval_mode: String,
+}
+
+fn default_retrieval_mode() -> String {
+    "hybrid".to_string()
 }
 
 impl Default for BrainConfig {
@@ -445,6 +454,7 @@ impl Default for BrainConfig {
             call_timeout_secs: default_call_timeout_secs(),
             heartbeat_interval_secs: default_heartbeat_interval_secs(),
             vector_retrieval: false,
+            retrieval_mode: default_retrieval_mode(),
         }
     }
 }

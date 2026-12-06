@@ -7,6 +7,7 @@
 //! migrated modules run in-process, Python-only stages are reached through
 //! `nerv_shared::brain_client` JSON-RPC calls.
 
+pub mod eval;
 pub mod handle;
 pub mod llm;
 pub mod mcp;
