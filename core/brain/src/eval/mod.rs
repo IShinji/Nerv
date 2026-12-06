@@ -382,3 +382,5 @@ pub fn render_markdown(reports: &[SuiteReport]) -> String {
 
 #[cfg(test)]
 mod tests;
+
+pub mod routing;
